@@ -7,7 +7,7 @@
 
 | | Upstream | This fork |
 | --- | --- | --- |
-| Stove | Piazzetta (upstream's reference stove) | **Piazzetta P963 C** |
+| Stove | Piazzetta (upstream's reference stove) | **Piazzetta P963** |
 | Remote | F0203-1480V3 | **MULTICOMFORT V5** (F02034130), °C display |
 | Board | ESP32 DevKit + Ra-02 (SX1278) module | **LilyGO T3 LoRa32 V1.6.1** (ESP32 + on-board SX1278, SSD1306 OLED) |
 | ESPHome config | `esphome/piazzetta-stove.yaml` | `esphome/piazzetta-p963-v5-lilygo.yaml` (upstream file kept unchanged) |
