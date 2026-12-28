@@ -1,0 +1,301 @@
+# Example ESPHome configuration for the Piazzetta 433 MHz component.
+# Hardware: ESP32 DevKit + Ra-02 (SX1278) — wiring in docs/hardware.md.
+# Copy this file and the components/ folder into your ESPHome configuration folder,
+# put your secrets in ESPHome's secrets.yaml, then install (first time over USB).
+
+substitutions:
+  device_name: piazzetta-stove
+  friendly_name: "Pellet stove"
+  topic_name: ESP-Poele
+  file_ws: "poele.js"
+  pin_onewire: GPIO27
+  pin_sda: GPIO21
+  pin_scl: GPIO22
+  frequence_i2c: 400
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino          # RadioLib is used through the Arduino framework
+
+packages:
+  base: !include ../../esphome/packages/wifi_info.yaml
+  htop: !include ../../esphome/packages/htop_esp32.yml
+  onewire: !include ../../esphome/packages/onewire.yaml
+  i2c: !include ../../esphome/packages/i2c.yaml
+
+logger:
+  level: INFO             # DEBUG logs every decoded frame in hex — very useful at first
+
+api:
+  encryption:
+    key: !secret stove_api_key          # generate one: https://esphome.io/components/api/
+  # Do not reboot the module when Home Assistant is away (default: after 15 min). A reboot loses the
+  # on/off toggle lock (see bascule_en_attente below) and the start-up resync briefly opens the stove's
+  # fan menu: a flaky Home Assistant server would otherwise reboot the module again and again.
+  reboot_timeout: 0s
+  actions:
+    - action: press_keys
+      variables:
+        keys: int[]
+        gap_ms: int
+        door: bool
+      then:
+        - lambda: |-
+            std::vector<int32_t> v(keys.begin(), keys.end());
+            id(stove).appuyer_touches(v, gap_ms, door);
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Keep the Wi-Fi radio always awake: power saving (default LIGHT on ESP32) wakes it in bursts,
+  # a possible source of glitches during 433 MHz receptions. The module is mains-powered anyway.
+  min_auth_mode: WPA2
+  power_save_mode: none
+  reboot_timeout: 5min
+  output_power: 15dB
+
+mqtt:
+  broker: !secret mqtt_broker
+  port: 1883
+  username: !secret mqtt_user
+  password: !secret mqtt_password
+  topic_prefix: ${topic_name}
+  discovery: true
+  discovery_prefix: homeassistant
+  log_topic: null
+
+web_server:
+  port: 80
+  ota: false
+  # local: true
+  version: 3
+  # log: false
+  compression: gzip
+  js_url: "https://static.patault.ovh/esphome/${file_ws}"
+  allowed_origins:
+    - "*"
+
+debug:
+  update_interval: 60s
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [piazzetta]
+  # or straight from GitHub:
+  # - source:
+  #     type: git
+  #     url: https://github.com/MaximeHTL/piazzetta-433-esphome
+  #     path: esphome/components
+  #   components: [piazzetta]
+
+piazzetta:
+  id: stove
+  # --- Radio / installation (defaults shown) ---
+  remote_id: 0xC5            # first byte of YOUR remote's frames — find it with the test bench (docs/capture-guide.md)
+  # F02034130 V5 / P963: poll and on/off long-press sequence captured for this generation.
+  touche_interrogation: 0x80
+  sequence_maintien:
+    - {touche: 0x21, etat: 0xBE}
+    - {touche: 0x21, etat: 0xBE}
+    - {touche: 0x41, etat: 0x3E}
+    - {touche: 0x61, etat: 0x3E}
+    - {touche: 0x61, etat: 0xBE}
+    - {touche: 0x61, etat: 0x3E}
+    - {touche: 0x61, etat: 0x3E}
+    - {touche: 0x61, etat: 0xBE}
+    - {touche: 0x61, etat: 0x3E}
+    - {touche: 0x61, etat: 0x3E}
+  periode_maintien: 450ms
+  # V5 byte 2 is a counter; copy the last value observed from the remote.
+  copier_octet_etat: true
+  frequence: 433.92          # MHz
+  puissance_emission: 12     # transmit power, dBm (2..17); 17 dBm was too strong/unusable on this installation
+  seuil_rssi: -78            # capture threshold, dBm
+  intervalle_interrogation: 30s
+  # pin_sck: 18, pin_miso: 19, pin_mosi: 23, pin_cs: 5, pin_rst: 14, pin_dio0: 26, pin_dio1: 33, pin_dio2: 32
+
+  # --- Entities (all optional) ---
+  phase:
+    name: "Phase"                # main screen text: "NIVEAU P1", "ALLUMAGE PHASE I", "OFF"…
+  etat:
+    name: "State"                # Arrêt / Allumage / Marche / Nettoyage / Extinction / Défaut / Autre
+  ecran_ligne1:
+    name: "Screen line 1"        # live copy of the remote's screen (menus included)
+  ecran_ligne2:
+    name: "Screen line 2"
+  ecran_bas:
+    name: "Screen bottom"
+  heure:
+    name: "Stove clock"
+  rssi:
+    name: "Stove radio signal"
+    icon: mdi:signal
+  joignable:
+    name: "Stove reachable"
+    icon: mdi:connection
+  # Diagnostics (entity category "diagnostic")
+  bascule_en_attente:
+    name: "On-off pending confirmation"   # on after an on/off press until a main screen shows the new state (max 20 min)
+  age_ecran:
+    name: "Screen age"       
+    icon: mdi:timer-outline   # seconds since the last main screen; should stay well under 30 min
+  trames_rejetees:
+    name: "Rejected frames"      # frames of 5+ bytes that failed the checks (since boot)
+  trames_corrigees:
+    name: "Corrected frames"     # frames accepted after removing one stray bit (since boot)
+  puissance:
+    name: "Power"                # 1..4, set = menu + steps, verified
+  ventilateur:
+    name: "Fan"                  # 1..4
+  interroger:
+    name: "Poll stove"
+  marche_arret:
+    name: "On-off"               # TOGGLE (long press on ⏻) — confirm before pressing!
+  emission:
+    name: "Transmit"
+    restore_mode: RESTORE_DEFAULT_ON
+  synchro_auto:
+    name: "Auto sync"
+
+sensor:
+  # Température DS18B20
+  - platform: dallas_temp
+    name: "Temperature Poele"
+    web_server:
+      sorting_weight: 4
+    icon: mdi:thermometer
+    state_topic: "${topic_name}/temperature"
+    id: temperature_poele
+    resolution: 11
+    update_interval: 30s
+    filters:
+      - filter_out: nan
+      - clamp:
+          min_value: 0
+          max_value: 50
+          ignore_out_of_range: true
+      - sliding_window_moving_average:
+          window_size: 4
+          send_every: 4
+          send_first_at: 1
+
+  # Distance brute VL53L0X
+  - platform: vl53l0x
+    name: "Distance"    
+    web_server:
+      sorting_weight: 1
+    icon: mdi:arrow-expand-vertical
+    state_topic: "${topic_name}/distance"
+    address: 0x29
+    update_interval: 5s
+    timeout: 500ms
+    timing_budget: 33ms
+    unit_of_measurement: "cm"
+    id: distance_brute
+    accuracy_decimals: 1
+    long_range: false
+    filters:
+      - multiply: 100.0   # m -> cm
+      # Supprime les valeurs aberrantes
+      - median:
+          window_size: 5   # réduit de 9 à 5
+          send_every: 3
+      # Lissage fort
+      - sliding_window_moving_average:
+          window_size: 10
+          send_every: 2
+          send_first_at: 1
+      - clamp:
+          min_value: 5
+          max_value: 50
+      - throttle: 30s
+
+  # Pourcentage de remplissage
+  # Mini 3cm / maxi 50cm
+  - platform: template
+    name: "Niveau"
+    icon: mdi:car-coolant-level
+    web_server:
+      sorting_weight: 0
+    state_topic: "${topic_name}/niveau"
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    id: niveau
+    update_interval: 2s
+    lambda: |-
+      if (id(distance_brute).state == 0) return {};
+      float distance = id(distance_brute).state;
+      float pct = 100.0 - ((distance - 3.0) / 50.0 * 100.0);
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      ESP_LOGD("granules", "Distance: %.1f cm | Niveau: %.1f %%", distance, pct);
+      return pct;
+    # Stabilise encore le %
+    filters:
+      - median:
+          window_size: 5
+          send_every: 2
+          send_first_at: 1
+      - throttle: 30s
+
+  # Capteur CO MQ7
+  - platform: adc
+    pin: GPIO34
+    icon: mdi:molecule-co
+    name: "Monoxyde"
+    web_server:
+      sorting_weight: 3
+    state_topic: "${topic_name}/monoxyde"
+    id: co_level
+    unit_of_measurement: "ppm"
+    update_interval: 30s
+    accuracy_decimals: 1
+    filters:
+      - lambda: |-
+          float vout = x * 3.3;
+          if (vout <= 0) return 0;
+          float rs_ro = (3.3 - vout) / vout;
+          float ppm = 99.042 * pow(rs_ro, -1.518);
+          if (ppm < 0) ppm = 0;
+          return ppm;
+
+  - platform: uptime
+    name: "Uptime Raw"
+    id: uptime_raw
+    update_interval: 30s
+    accuracy_decimals: 0
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    name: "Uptime"
+    internal: true
+    update_interval: 30s
+    lambda: |-
+      uint32_t s = id(uptime_raw).state;
+      uint32_t j = s / 86400;
+      uint32_t h = (s % 86400) / 3600;
+      uint32_t m = (s % 3600) / 60;
+      uint32_t sec = s % 60;
+      char buf[32];
+      snprintf(buf, sizeof(buf), "%luj %02luh %02lum %02lus",
+               (unsigned long) j, (unsigned long) h, (unsigned long) m, (unsigned long) sec);
+      return std::string(buf);
+    state_topic: "${topic_name}/uptime"
+    entity_category: diagnostic
+
+button:
+  - platform: restart
+    name: "Restart ESP32"
+    icon: "mdi:restart"
+    entity_category: diagnostic
